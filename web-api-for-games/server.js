@@ -380,7 +380,7 @@ function ffmpegArgs() {
     return ['-hide_banner', '-loglevel', 'warning',
       '-init_hw_device', `d3d11va=dda:${ADAPTER}`, '-filter_hw_device', 'dda',
       '-filter_complex', `ddagrab=output_idx=${DISPLAY}:framerate=${FPS}:draw_mouse=1,hwdownload,format=bgra${scale}${DECIMATE}`,
-      ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-f', 'mjpeg', 'pipe:1'];
+      ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
   } else if (SOURCE === 'gdigrab') {
     input = ['-f', 'gdigrab', '-framerate', String(FPS), '-draw_mouse', '1',
       '-offset_x', String(region ? region.x : opt('offset-x', '1920')),
@@ -392,9 +392,12 @@ function ffmpegArgs() {
     input = ['-re', '-f', 'lavfi', '-i', `testsrc2=size=1280x800:rate=${FPS}`];
     vf = `null${scale}`;
   }
+  // -flush_packets 1: write every JPEG out at once. Otherwise ffmpeg keeps the end of each frame
+  // in its 32 KB output buffer until the next frame pushes it out (one frame late, and with
+  // "only changed frames" the last change would wait for the next one).
   return ['-hide_banner', '-loglevel', 'warning', ...input,
     '-vf', vf + DECIMATE, ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY),
-    '-f', 'mjpeg', 'pipe:1'];
+    '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
 }
 
 // ---------- Capture: ffmpeg writes JPEGs back to back to stdout ----------
@@ -797,6 +800,14 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': vid.length });
     return res.end(vid);
+  }
+  if (url.pathname === '/clock') {
+    // Latency check: open this on the virtual monitor, the stream next to it, take a screenshot,
+    // the difference between the two clocks is the delay.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end('<!doctype html><title>Clock</title><body style="margin:0;background:#000;color:#0f0;display:flex;align-items:center;justify-content:center;height:100vh">' +
+      '<div id="c" style="font:bold 18vw monospace"></div><script>var c=document.getElementById("c");' +
+      '(function t(){var d=new Date();c.textContent=d.getSeconds().toString().padStart(2,"0")+"."+d.getMilliseconds().toString().padStart(3,"0");requestAnimationFrame(t)})()</script>');
   }
   if (url.pathname === '/frame.jpg') {
     if (!latestFrame) { res.writeHead(503); return res.end('no frame yet'); }
