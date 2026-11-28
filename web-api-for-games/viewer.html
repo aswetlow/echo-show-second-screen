@@ -29,6 +29,8 @@
   #kb button.on, #kb button.down { background: #6a6a72; }
   #kb button.wide { flex: 5; }
   #kb button.mid { flex: 1.5; }
+  #stats { position: fixed; left: 8px; top: 8px; display: none; font: 15px/1.35 monospace; color: #0f0;
+           background: rgba(0,0,0,.7); padding: 6px 9px; border-radius: 6px; pointer-events: none; white-space: pre; }
 </style>
 </head>
 <body>
@@ -37,6 +39,8 @@
 <!-- Opens/closes the on-screen keyboard (touch mode only) -->
 <button id="kbd" title="Keyboard" aria-label="Keyboard">&#9000;</button>
 <div id="kb"></div>
+<!-- Measurement overlay (?stats=1, the skill adds it when the server runs with --stats) -->
+<div id="stats"></div>
 <!-- Keep-awake: invisible, muted looping video. ?keepawake=0 turns it off. -->
 <video id="ka" src="/keepawake.mp4" muted loop playsinline autoplay
        style="position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none"></video>
@@ -120,7 +124,10 @@ if (params.get('alexa') === '1') {
 // ---------- Touch -> Windows ----------
 // Tap = left click, drag = drag with the button held, long press (0.6 s) = right click.
 var touchOn = false;
+var statsOn = params.get('stats') === '1';
 fetch('/config.json?x=1' + key).then(function (r) { return r.json(); }).then(function (c) {
+  if (c.stats) statsOn = true;
+  if (statsOn) startStats();
   if (!c.touch) return;
   touchOn = true;
   openWs();
@@ -132,11 +139,12 @@ fetch('/config.json?x=1' + key).then(function (r) { return r.json(); }).then(fun
 // Prefer WebSocket (one open connection, no per-gesture request cost), otherwise HTTP.
 var ws = null;
 function openWs() {
-  if (!touchOn || params.get('ws') === '0') return; // ?ws=0 forces HTTP (for debugging)
+  if (ws || (!touchOn && !statsOn) || params.get('ws') === '0') return; // ?ws=0 forces HTTP (for debugging)
   try {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?x=1' + key);
     ws.onclose = function () { ws = null; setTimeout(openWs, 2000); };
     ws.onerror = function () {};
+    ws.onmessage = onWsMessage;
   } catch (e) { ws = null; }
 }
 var queue = [], sending = false;
@@ -250,6 +258,28 @@ kbd.addEventListener('click', function (ev) {
 function showKb(on) {
   kb.classList.toggle('open', on);
   document.body.classList.toggle('kb-open', on);
+}
+
+// ---------- Measurement overlay ----------
+// Round trip Echo -> PC -> Echo over the WebSocket (same path as touch), plus what the server sent
+// in the last second. "via" is the address the page was loaded from: LAN or tunnel.
+var statsEl = document.getElementById('stats'), lastRtt = null, rtts = [];
+function startStats() {
+  statsEl.style.display = 'block';
+  if (!ws) openWs();
+  setInterval(function () {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'ping', c: performance.now(), rtt: lastRtt === null ? undefined : lastRtt }));
+  }, 1000);
+}
+function onWsMessage(ev) {
+  var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+  if (m.t !== 'pong') return;
+  lastRtt = Math.round(performance.now() - m.c);
+  rtts.push(lastRtt); if (rtts.length > 30) rtts.shift();
+  var sorted = rtts.slice().sort(function (a, b) { return a - b; });
+  statsEl.textContent = 'via   ' + location.hostname + '\n' +
+    'ping  ' + lastRtt + ' ms (median ' + sorted[sorted.length >> 1] + ')\n' +
+    'sent  ' + m.fps + ' fps, ' + m.mbit + ' Mbit/s, ' + m.kb + ' kB/frame';
 }
 
 // Position in the frame (0..1), minus the object-fit:contain bars

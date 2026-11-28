@@ -21,6 +21,9 @@
 //   --input-monitor N     which Windows monitor touch controls (number from the monitor list)
 //   --setup-tunnel HOST   one-time: fixed Cloudflare tunnel on your domain (e.g. echo.example.com)
 //   --quick-tunnel        ignore tunnel.json, use a random quick tunnel again
+//   --setup-lan HOST --email ADDR   one-time: picture straight over your LAN (see lan.js)
+//   --no-lan              ignore lan.json, picture through the tunnel again
+//   --stats               measurement overlay on the Echo + numbers in the console every 10 s
 //   --public-url URL      fixed HTTPS URL instead of a quick tunnel (e.g. a named Cloudflare tunnel)
 //   --key SECRET          fixed access key instead of a random one per start
 //   --tunnel-protocol P   http2 (default), quic or auto
@@ -95,6 +98,14 @@ function listMonitors() {
     return [];
   }
 }
+
+// ---------- LAN mode (optional, see lan.js) ----------
+if (args.includes('--setup-lan')) {
+  require('./lan.js').setup(args).then(() => process.exit(0), (e) => { console.error('[lan]', e.message); process.exit(1); });
+  return; // the setup runs alone (CommonJS allows return at the top level)
+}
+const STATS = args.includes('--stats');
+const LAN = require('./lan.js').prepare(args);
 
 // ---------- Fixed tunnel on your own domain (optional) ----------
 // One-time setup:  node server.js --setup-tunnel echo.example.com
@@ -526,8 +537,9 @@ function say(locale, key) {
 }
 
 function startDirective(host) {
-  const base = PUBLIC_URL || `https://${host}`;
-  const q = `alexa=1&k=${encodeURIComponent(KEY)}${SKILL_MODE === 'poll' ? '&mode=poll' : ''}`;
+  // LAN mode: the picture comes straight from the PC, only /alexa uses the tunnel
+  const base = (LAN && LAN.url) || PUBLIC_URL || `https://${host}`;
+  const q = `alexa=1&k=${encodeURIComponent(KEY)}${SKILL_MODE === 'poll' ? '&mode=poll' : ''}${STATS ? '&stats=1' : ''}`;
   return {
     type: 'Alexa.Presentation.HTML.Start',
     data: {},
@@ -568,8 +580,11 @@ function handleAlexa(body, host) {
 }
 
 function isRemote(req) {
-  // Requests through cloudflared carry these headers, LAN requests don't.
-  return !!(req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+  // Everything except this PC itself needs the key: tunnel requests (cloudflared connects locally but
+  // adds cf-* headers), the LAN HTTPS server and other devices in your network.
+  if (req.headers['cf-connecting-ip'] || req.headers['cf-ray'] || req.socket.encrypted) return true;
+  const a = req.socket.remoteAddress || '';
+  return !(a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1');
 }
 
 function updateSkillEndpoint(publicUrl) {
@@ -785,7 +800,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/config.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ touch: TOUCH }));
+    return res.end(JSON.stringify({ touch: TOUCH, stats: STATS }));
   }
   if (url.pathname === '/keepawake.mp4') {
     // Tiny black looping video: active media playback keeps many devices awake.
@@ -825,6 +840,8 @@ const server = http.createServer((req, res) => {
 // boundary arrives, so without this the screen would lag one frame behind, and with
 // only changed frames the last change would stay invisible until the next one.
 function onFrameTo(res, frame) {
+  statFrames += res === [...clients][0] ? 1 : 0; // count once per frame (first client)
+  statBytes += frame.length;
   res.write(`Content-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`);
   res.write(frame);
   res.write('\r\n--frame\r\n');
@@ -835,7 +852,7 @@ function onFrameTo(res, frame) {
 server.on('upgrade', (req, socket) => {
   const url = new URL(req.url, 'http://x');
   const wsKey = req.headers['sec-websocket-key'];
-  if (url.pathname !== '/ws' || !wsKey || !TOUCH || (isRemote(req) && url.searchParams.get('k') !== KEY)) {
+  if (url.pathname !== '/ws' || !wsKey || !(TOUCH || STATS) || (isRemote(req) && url.searchParams.get('k') !== KEY)) {
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
     return;
   }
@@ -843,7 +860,9 @@ server.on('upgrade', (req, socket) => {
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
   socket.setNoDelay(true);
-  console.log(`\n[touch] WebSocket connected: ${req.socket.remoteAddress}`);
+  socket._via = req.socket.encrypted ? 'LAN' : isRemote(req) ? 'tunnel' : 'local';
+  wsSockets.add(socket);
+  console.log(`\n[touch] WebSocket connected: ${req.socket.remoteAddress} (${socket._via})`);
   let buf = Buffer.alloc(0);
   socket.on('data', (chunk) => {
     buf = Buffer.concat([buf, chunk]);
@@ -865,13 +884,45 @@ server.on('upgrade', (req, socket) => {
       if (op === 0x9) { socket.write(Buffer.concat([Buffer.from([0x8a, payload.length]), payload])); continue; } // ping -> pong
       if (op === 0x1) {
         if (!socket._loggedFirst) { socket._loggedFirst = true; console.log('[touch] first gesture received via WebSocket'); }
-        try { const evs = JSON.parse(payload.toString()); (Array.isArray(evs) ? evs : [evs]).forEach(handleInput); } catch (e) {}
+        try {
+          const evs = JSON.parse(payload.toString());
+          for (const ev of Array.isArray(evs) ? evs : [evs]) {
+            if (ev.t === 'ping') onPing(socket, ev); else handleInput(ev);
+          }
+        } catch (e) {}
       }
     }
   });
   socket.on('error', () => {});
-  socket.on('close', () => console.log('\n[touch] WebSocket disconnected'));
+  socket.on('close', () => { wsSockets.delete(socket); console.log('\n[touch] WebSocket disconnected'); });
 });
+
+// ---------- Measurement (--stats) ----------
+// The viewer pings over the WebSocket every second and shows the round trip time. The server
+// answers with how many frames and bytes it sent in the last second.
+const wsSockets = new Set();
+let statFrames = 0, statBytes = 0, lastRates = { fps: 0, mbit: 0, kb: 0 };
+const rttLog = [];
+function wsSend(socket, obj) {
+  const p = Buffer.from(JSON.stringify(obj));
+  const h = p.length < 126 ? Buffer.from([0x81, p.length]) : Buffer.from([0x81, 126, p.length >> 8, p.length & 255]);
+  try { socket.write(Buffer.concat([h, p])); } catch (e) { /* closed */ }
+}
+function onPing(socket, ev) {
+  wsSend(socket, { t: 'pong', c: ev.c, ...lastRates });
+  if (typeof ev.rtt === 'number') rttLog.push({ rtt: ev.rtt, via: socket._via });
+}
+setInterval(() => {
+  lastRates = { fps: statFrames, mbit: +(statBytes * 8 / 1e6).toFixed(2), kb: statFrames ? Math.round(statBytes / statFrames / 1024) : 0 };
+  statFrames = 0; statBytes = 0;
+}, 1000).unref();
+if (STATS) setInterval(() => {
+  if (!rttLog.length) return;
+  const r = rttLog.splice(0).map((x) => x.rtt).sort((a, b) => a - b);
+  const via = [...wsSockets].map((s) => s._via).join('+') || '?';
+  console.log(`\n[stats] via ${via}: round trip median ${r[r.length >> 1]} ms (min ${r[0]}, max ${r[r.length - 1]}), ` +
+    `${lastRates.fps} fps, ${lastRates.mbit} Mbit/s, ${lastRates.kb} kB/frame`);
+}, 10000).unref();
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\nSource: ${SOURCE}${SOURCE === 'ddagrab' ? ' (monitor ' + DISPLAY + ')' : ''}, ${FPS} fps, ${TARGET ? 'output ' + TARGET : 'width ' + SCALE}`);
@@ -879,7 +930,7 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log('Open on the Echo Show in the Silk browser:');
     for (const list of Object.values(os.networkInterfaces())) {
       for (const ni of list || []) {
-        if (ni.family === 'IPv4' && !ni.internal) console.log(`   http://${ni.address}:${PORT}/`);
+        if (ni.family === 'IPv4' && !ni.internal) console.log(`   http://${ni.address}:${PORT}/?k=${KEY}`);
       }
     }
   }
@@ -889,7 +940,16 @@ server.listen(PORT, '0.0.0.0', () => {
   else if (TUNNEL) startTunnel();
   if (TOUCH) startInputHelper();
   startCapture();
+  if (LAN) startLanServer();
 });
+
+// LAN mode: same handlers, but HTTPS with the Let's Encrypt certificate. Every request needs the key.
+function startLanServer() {
+  const lan = require('https').createServer({ cert: LAN.cert, key: LAN.key }, server.listeners('request')[0]);
+  lan.on('upgrade', server.listeners('upgrade')[0]);
+  lan.on('error', (e) => console.error(`[lan] HTTPS on port ${LAN.port} failed: ${e.message}${e.code === 'EADDRINUSE' ? ' (another program uses it, try --setup-lan again with --lan-port 8443)' : ''}`));
+  lan.listen(LAN.port, '0.0.0.0', () => console.log(`[lan] picture straight over your LAN: ${LAN.url}/?k=${KEY}  (the skill opens this, off: --no-lan)`));
+}
 
 // fps display in the console
 let lastCount = 0;

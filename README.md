@@ -167,6 +167,29 @@ It logs you in to Cloudflare (browser, pick your domain), creates the tunnel `ec
 
 The same access key protection applies: without the random key `k` the page answers 403.
 
+## Optional: picture straight over your LAN
+
+With a tunnel, every frame travels from your PC to Cloudflare and back into your home network. LAN mode keeps the picture at home: the skill opens `https://lan.example.com/`, a name that points to your PC's LAN IP, with a real Let's Encrypt certificate. Only the skill request itself (`/alexa`) still goes through the tunnel, because Alexa calls it from Amazon's cloud. Needs a domain on Cloudflare and [lego](https://github.com/go-acme/lego/releases) (`lego.exe` in PATH).
+
+1. Create a Cloudflare API token: *My Profile → API Tokens → Create Token → "Edit zone DNS"*, limited to your domain.
+2. One-time setup:
+   ```
+   $env:CLOUDFLARE_DNS_API_TOKEN = "<token>"
+   node server.js --setup-lan lan.example.com --email you@example.com
+   ```
+   It sets the DNS record `lan.example.com → <your LAN IP>` (DNS only) and gets the certificate. Your PC is never reachable from the internet: the name only leads to a private address.
+3. **FritzBox:** allow the name under *Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz*. Routers block public names that point to private addresses by default. The server warns at start if the name doesn't resolve.
+4. `.\start.cmd`. The console shows `[lan] picture straight over your LAN: …`.
+
+The certificate is renewed at start when it has less than 30 days left (needs the token in the environment). If your LAN IP changes, the server updates the DNS record (also with the token) or tells you. `--no-lan` sends the picture through the tunnel again.
+
+> Untested: whether the Echo's web view opens a page that resolves to a private IP. Amazon's docs only ask for "public HTTPS with a trusted certificate".
+
+## Measuring
+
+- **`.\start.cmd --stats`** shows an overlay on the Echo (round trip Echo ↔ PC over the WebSocket, frames per second, Mbit/s, kB per frame) and prints the same numbers to the console every 10 seconds, with `via LAN` or `via tunnel`. Run it once with and once with `--no-lan` to compare.
+- **Glass-to-glass delay:** open `http://localhost:8080/clock` on the PC and drag it onto the virtual monitor. Put the Echo next to your main screen and take a photo of both clocks with your phone. The difference is the full delay from screen to Echo.
+
 ## Limitations
 
 - **Latency and frame rate** are fine for chat, email, dashboards or music controls. Not for games or video.

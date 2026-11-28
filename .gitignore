@@ -7,3 +7,6 @@ node_modules/
 demo.mp4
 monitor.json
 tunnel.json
+lan.json
+# lego: Let's Encrypt account and certificate private keys
+.lego/
