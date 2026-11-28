@@ -264,6 +264,14 @@ function showKb(on) {
 // Round trip Echo -> PC -> Echo over the WebSocket (same path as touch), plus what the server sent
 // in the last second. "via" is the address the page was loaded from: LAN or tunnel.
 var statsEl = document.getElementById('stats'), lastRtt = null, rtts = [];
+// Browser check for a possible H.264 mode: Chromium version and WebCodecs hardware H.264 decoding
+var cm = /Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent);
+var browserInfo = 'web   Chrome ' + (cm ? cm[1] : '?') + ', ' + (navigator.hardwareConcurrency || '?') + ' cores, WebCodecs ' + ('VideoDecoder' in window ? 'yes' : 'no');
+if ('VideoDecoder' in window) {
+  VideoDecoder.isConfigSupported({ codec: 'avc1.42E01F', hardwareAcceleration: 'prefer-hardware' })
+    .then(function (r) { browserInfo += ', H.264 ' + (r.supported ? 'yes' : 'no'); })
+    .catch(function () { browserInfo += ', H.264 ?'; });
+}
 function startStats() {
   statsEl.style.display = 'block';
   if (!ws) openWs();
@@ -277,7 +285,7 @@ function onWsMessage(ev) {
   lastRtt = Math.round(performance.now() - m.c);
   rtts.push(lastRtt); if (rtts.length > 30) rtts.shift();
   var sorted = rtts.slice().sort(function (a, b) { return a - b; });
-  statsEl.textContent = 'via   ' + location.hostname + '\n' +
+  statsEl.textContent = 'via   ' + location.hostname + '\n' + browserInfo + '\n' +
     'ping  ' + lastRtt + ' ms (median ' + sorted[sorted.length >> 1] + ')\n' +
     'sent  ' + m.fps + ' fps, ' + m.mbit + ' Mbit/s, ' + m.kb + ' kB/frame';
 }
