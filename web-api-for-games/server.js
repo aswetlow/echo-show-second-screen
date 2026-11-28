@@ -56,7 +56,8 @@ const PORT = parseInt(opt('port', '8080'), 10);
 const CODEC = opt('codec', 'mjpeg');
 const VIDEO = CODEC !== 'mjpeg';
 const video = require('./video.js');
-const FPS = parseInt(opt('fps', VIDEO ? '30' : '10'), 10);
+// Video: 20 fps, because the Echo Show's decoder manages about 25. More only piles up frames in it.
+const FPS = parseInt(opt('fps', VIDEO ? '20' : '10'), 10);
 let encoderOverride = '';
 const encOpt = (n, d) => (n === 'encoder' && encoderOverride ? encoderOverride : opt(n, d));
 const QUALITY = parseInt(opt('quality', '6'), 10); // ffmpeg -q:v, 2 = best, 31 = worst

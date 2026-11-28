@@ -183,18 +183,20 @@ With a tunnel, every frame travels from your PC to Cloudflare and back into your
 
 The certificate is renewed at start when it has less than 30 days left (needs the token in the environment). If your LAN IP changes, the server updates the DNS record (also with the token) or tells you. `--no-lan` sends the picture through the tunnel again.
 
-> Untested: whether the Echo's web view opens a page that resolves to a private IP. Amazon's docs only ask for "public HTTPS with a trusted certificate".
+> Tested on an Echo Show: the web view opens a page that resolves to a private IP, as long as the certificate is trusted.
 
 ## Optional: H.264 instead of JPEG
 
-By default every frame is a JPEG. With `--codec h264` the server encodes real video instead, and the Echo decodes it in hardware with WebCodecs. That's roughly a tenth of the data and allows smooth 30 fps.
+By default every frame is a JPEG. With `--codec h264` the server encodes real video instead, and the Echo decodes it with WebCodecs. That's roughly a tenth of the data, which matters most through the tunnel.
 
 ```
 .\start.cmd --codec h264                        # libx264 on the CPU
 .\start.cmd --codec h264 --encoder h264_nvenc   # Nvidia GPU (h264_qsv: Intel, h264_amf: AMD)
 ```
 
-Frames go over the WebSocket and are drawn on a canvas, touch works as before. Defaults: 30 fps, 6 Mbit/s (`--bitrate 4M` for less), two keyframes per second. Needs WebCodecs with H.264 on the Echo: `--stats` shows it in the overlay (`web … WebCodecs yes, H.264 yes`; tested on an Echo Show with Chrome 108). `--codec vp8` exists for testing in browsers without H.264.
+Frames go over the WebSocket and are drawn on a canvas, touch works as before. Defaults: 20 fps, 6 Mbit/s (`--bitrate 4M` for less), two keyframes per second. Needs WebCodecs with H.264 on the Echo: `--stats` shows it in the overlay (`web … WebCodecs yes, H.264 yes`; tested on an Echo Show with Chrome 108). 
+
+The Echo's decoder is the limit, not the network: on an Echo Show with 4 cores it decodes about 25 fps at 1280x800. Above that, frames pile up in the decoder (`queue` in the overlay) and each one adds about 40 ms of delay. Raise `--fps` only while `queue` stays at 0-1. `--codec vp8` exists for testing in browsers without H.264.
 
 ## Measuring
 
