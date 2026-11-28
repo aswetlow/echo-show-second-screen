@@ -593,7 +593,7 @@ function printReady(note) {
 }
 
 let deploying = false; // the [status] line stays quiet while the deploy spinner runs
-function autoDeploy() {
+function autoDeploy(onSuccess) {
   console.log('\n[skill] Deploying the skill with the new tunnel URL (about 1 minute).');
   console.log('[skill] \x1b[33mDon\'t start the skill yet\x1b[0m: until the deploy is done, Alexa still calls the old URL');
   console.log('        and answers "There was a problem with the requested skill\'s response".\n');
@@ -617,6 +617,7 @@ function autoDeploy() {
     process.stdout.write('\r\x1b[K');
     const sec = Math.round((Date.now() - t0) / 1000);
     if (code === 0) {
+      if (onSuccess) onSuccess();
       printReady(`deploy took ${sec} s`);
     }
     else {
@@ -630,7 +631,9 @@ function startNamedTunnel() {
   const bin = opt('cloudflared', 'cloudflared');
   PUBLIC_URL = `https://${NAMED.host}`;
   console.log(`[tunnel] starting fixed tunnel ${NAMED.name} -> ${PUBLIC_URL}`);
-  const needsDeploy = updateSkillEndpoint(PUBLIC_URL);
+  updateSkillEndpoint(PUBLIC_URL);
+  // Deploy only if this URL hasn't been deployed successfully yet (remembered in tunnel.json).
+  const needsDeploy = NAMED.deployed !== PUBLIC_URL;
   const cf = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', opt('tunnel-protocol', 'http2'),
     'run', '--url', `http://localhost:${PORT}`, NAMED.name], { stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false;
@@ -647,10 +650,16 @@ function startNamedTunnel() {
       if (!line.trim()) continue;
       recent.push(line.trim()); if (recent.length > 12) recent.shift();
       if (/ERR|failed/i.test(line)) console.log('[cloudflared]', line.trim());
-      if (!up && /Registered tunnel connection/.test(line)) {
+      // New cloudflared: "Registered tunnel connection", older (2022.x): "Connection <id> registered"
+      if (!up && /Registered tunnel connection|Connection [0-9a-f-]+ registered/i.test(line)) {
         up = true;
         console.log(`[tunnel] connected. Test in a browser:  ${PUBLIC_URL}/?k=${KEY}`);
-        if (needsDeploy && !args.includes('--no-deploy')) autoDeploy();
+        if (needsDeploy && !args.includes('--no-deploy')) {
+          autoDeploy(() => {
+            NAMED.deployed = PUBLIC_URL;
+            try { fs.writeFileSync(TUNNEL_FILE, JSON.stringify(NAMED, null, 2)); } catch (e) { /* deploys again next time */ }
+          });
+        }
         else printReady('fixed tunnel, no deploy needed');
       }
     }
