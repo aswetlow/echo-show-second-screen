@@ -57,15 +57,38 @@ async function setRecord(host, ip, zoneName) {
   else await cf('POST', `/zones/${zid}/dns_records`, rec);
 }
 
+// lego 4 keeps certificates in .lego/certificates/<host>.crt; search the folder so other layouts work too.
 function certPaths(host) {
-  const base = path.join(LEGO_DIR, 'certificates', host.replace(/\*/g, '_'));
-  return { cert: base + '.crt', key: base + '.key' };
+  const name = host.replace(/\*/g, '_');
+  const found = [];
+  (function walk(dir, depth) {
+    let list = [];
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const d of list) {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory() && depth < 4) walk(p, depth + 1);
+      else if (d.name === name + '.crt' && fs.existsSync(p.slice(0, -4) + '.key')) found.push(p);
+    }
+  })(LEGO_DIR, 0);
+  const cert = found[0] || path.join(LEGO_DIR, 'certificates', name + '.crt');
+  return { cert, key: cert.slice(0, -4) + '.key' };
 }
 
+// lego 4: global flags before the command, "renew" to renew.
+// lego 5: flags belong to the command, and "run" both gets and renews.
+function legoMajor(bin) {
+  const r = spawnSync(bin, ['--version'], { encoding: 'utf8' });
+  if (r.status === null) return 0;
+  const m = /(\d+)\.\d+\.\d+/.exec((r.stdout || '') + (r.stderr || ''));
+  return m ? +m[1] : 5;
+}
 function lego(cfg, cmd) {
-  const a = ['--accept-tos', '--email', cfg.email, '--dns', 'cloudflare', '--domains', cfg.host, '--path', LEGO_DIR, cmd];
-  if (cmd === 'renew') a.push('--days', '30');
-  return spawnSync(cfg.lego || 'lego', a, { stdio: 'inherit', env: { ...process.env, CLOUDFLARE_DNS_API_TOKEN: token() } }).status;
+  const bin = cfg.lego || 'lego';
+  const major = legoMajor(bin);
+  if (!major) return null;
+  const common = ['--accept-tos', '--email', cfg.email, '--dns', 'cloudflare', '--domains', cfg.host, '--path', LEGO_DIR];
+  const a = major >= 5 ? ['run', ...common] : [...common, cmd, ...(cmd === 'renew' ? ['--days', '30'] : [])];
+  return spawnSync(bin, a, { stdio: 'inherit', env: { ...process.env, CLOUDFLARE_DNS_API_TOKEN: token() } }).status;
 }
 
 function opt(args, name, def) {
