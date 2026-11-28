@@ -57,6 +57,8 @@ const CODEC = opt('codec', 'mjpeg');
 const VIDEO = CODEC !== 'mjpeg';
 const video = require('./video.js');
 const FPS = parseInt(opt('fps', VIDEO ? '30' : '10'), 10);
+let encoderOverride = '';
+const encOpt = (n, d) => (n === 'encoder' && encoderOverride ? encoderOverride : opt(n, d));
 const QUALITY = parseInt(opt('quality', '6'), 10); // ffmpeg -q:v, 2 = best, 31 = worst
 const SCALE = opt('scale', '1280');                // target width in px, "0" = no scaling
 const SOURCE = opt('source', 'ddagrab');           // ddagrab | gdigrab | test
@@ -398,7 +400,7 @@ function ffmpegArgs() {
     return ['-hide_banner', '-loglevel', 'warning',
       '-init_hw_device', `d3d11va=dda:${ADAPTER}`, '-filter_hw_device', 'dda',
       '-filter_complex', `ddagrab=output_idx=${DISPLAY}:framerate=${FPS}:draw_mouse=1,hwdownload,format=bgra${scale}${VIDEO ? '' : DECIMATE}`,
-      ...(VIDEO ? video.outputArgs(CODEC, FPS, opt) : [...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'])];
+      ...(VIDEO ? video.outputArgs(CODEC, FPS, encOpt) : [...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'])];
   } else if (SOURCE === 'gdigrab') {
     input = ['-f', 'gdigrab', '-framerate', String(FPS), '-draw_mouse', '1',
       '-offset_x', String(region ? region.x : opt('offset-x', '1920')),
@@ -413,7 +415,7 @@ function ffmpegArgs() {
   // -flush_packets 1: write every JPEG out at once. Otherwise ffmpeg keeps the end of each frame
   // in its 32 KB output buffer until the next frame pushes it out (one frame late, and with
   // "only changed frames" the last change would wait for the next one).
-  if (VIDEO) return ['-hide_banner', '-loglevel', 'warning', ...input, '-vf', vf, ...video.outputArgs(CODEC, FPS, opt)];
+  if (VIDEO) return ['-hide_banner', '-loglevel', 'warning', ...input, '-vf', vf, ...video.outputArgs(CODEC, FPS, encOpt)];
   return ['-hide_banner', '-loglevel', 'warning', ...input,
     '-vf', vf + DECIMATE, ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY),
     '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
@@ -457,7 +459,13 @@ function startCapture() {
   ff.on('error', (e) => {
     console.error(`[ffmpeg] could not be started (${e.message}). Is ffmpeg in PATH? Otherwise --ffmpeg C:\\path\\ffmpeg.exe`);
   });
+  const framesAtStart = frameCount;
   ff.on('exit', (code) => {
+    // GPU encoder didn't even start (e.g. driver too old): fall back to libx264 on the CPU
+    if (VIDEO && CODEC === 'h264' && encoderOverride !== 'libx264' && opt('encoder', 'libx264') !== 'libx264' && frameCount === framesAtStart) {
+      encoderOverride = 'libx264';
+      console.error(`[video] \x1b[33mencoder ${opt('encoder', '')} doesn't work here\x1b[0m (see the ffmpeg error above), using libx264 on the CPU instead`);
+    }
     console.error(`[ffmpeg] exited with code ${code}. Restarting in 2 s ...`);
     ff = null;
     setTimeout(startCapture, 2000);
