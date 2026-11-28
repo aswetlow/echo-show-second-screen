@@ -185,6 +185,22 @@ The certificate is renewed at start when it has less than 30 days left (needs th
 
 > Tested on an Echo Show: the web view opens a page that resolves to a private IP, as long as the certificate is trusted.
 
+## Optional: one window instead of a monitor
+
+The Echo can also show a single window, for example Discord, a chat or a terminal. That needs no virtual display driver. The window can stay on your main screen, even behind other windows.
+
+```
+.\start.cmd --window discord.exe        # by program name
+.\start.cmd --window "YouTube"          # by part of the title (regular expression, any case)
+.\start.cmd --window list               # show the open windows
+```
+
+The window is fitted into the Echo's screen with black bars (1280x800 by default, `--target WxH` for other Echo models, see the table above). If you resize it to the Echo's aspect ratio (16:10 on an Echo Show 8), it fills the whole screen. If the program is closed, the server waits until it is back.
+
+Touch works too. A tap first brings the window to the front, because the mouse pointer really moves there and clicks whatever is on top. While you use the Echo, the mouse on your PC jumps to that window.
+
+Needs ffmpeg 8.1 or newer, which brings the `gfxcapture` filter (Windows.Graphics.Capture): `winget upgrade Gyan.FFmpeg`. A minimized window delivers no picture.
+
 ## Optional: H.264 instead of JPEG
 
 By default every frame is a JPEG. With `--codec h264` the server encodes real video instead, and the Echo decodes it with WebCodecs. That's roughly a tenth of the data, which matters most through the tunnel.

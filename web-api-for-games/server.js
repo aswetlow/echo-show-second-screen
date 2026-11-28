@@ -62,7 +62,10 @@ let encoderOverride = '';
 const encOpt = (n, d) => (n === 'encoder' && encoderOverride ? encoderOverride : opt(n, d));
 const QUALITY = parseInt(opt('quality', '6'), 10); // ffmpeg -q:v, 2 = best, 31 = worst
 const SCALE = opt('scale', '1280');                // target width in px, "0" = no scaling
-const SOURCE = opt('source', 'ddagrab');           // ddagrab | gdigrab | test
+// --window "Discord": capture one window instead of a monitor (no virtual display driver needed).
+// Title as a regular expression (case-insensitive), or the program name, e.g. --window discord.exe.
+const WINDOW = opt('window', '');
+const SOURCE = WINDOW ? 'window' : opt('source', 'ddagrab');   // ddagrab | gdigrab | test | window
 let DISPLAY = opt('display', '');                  // empty = auto-detect the virtual monitor
 // Without --ffmpeg: on Windows prefer the Gyan ffmpeg installed via winget (recent, has ddagrab),
 // because an old ffmpeg may come first in PATH.
@@ -158,7 +161,7 @@ function psRun(ps) {
 }
 function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 function ensureVirtualMonitor() {
-  if (process.platform !== 'win32' || SOURCE === 'test' || args.includes('--no-vdd')) return;
+  if (process.platform !== 'win32' || SOURCE === 'test' || SOURCE === 'window' || args.includes('--no-vdd')) return;
   const statusPs = `@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.${VDD_MATCH} } | ForEach-Object { $_.Status }) -join ','`;
   let status;
   try { status = psRun(statusPs); } catch (e) { console.error('[vdd] could not check the virtual display driver:', e.message); return; }
@@ -176,6 +179,50 @@ function ensureVirtualMonitor() {
   console.error('[vdd] the virtual monitor did not come on. Check Device Manager or run driver\\vdd.cmd on');
 }
 ensureVirtualMonitor();
+
+// ---------- Window mode: find the window to capture ----------
+// Windows with a title (the main window of each program). Returns [{hwnd, exe, title}].
+function listWindows() {
+  const ps = `Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | ` +
+    `ForEach-Object { '{0};{1};{2}' -f $_.MainWindowHandle, $_.ProcessName, $_.MainWindowTitle }`;
+  try {
+    return psRun(ps).split(/\r?\n/).filter(Boolean).map((l) => {
+      const [hwnd, exe, ...t] = l.trim().split(';');
+      return { hwnd, exe: exe + '.exe', title: t.join(';') };
+    });
+  } catch (e) { console.error('[window] could not list windows:', e.message); return []; }
+}
+let WIN = null;   // {hwnd, exe, title} of the captured window
+function findWindow(quiet) {
+  const wins = listWindows();
+  const w = WINDOW.toLowerCase();
+  let re;
+  try { re = new RegExp(WINDOW, 'i'); } catch (e) { re = { test: (t) => t.toLowerCase().includes(w) }; }
+  const hit = w.endsWith('.exe') ? wins.find((x) => x.exe.toLowerCase() === w)
+    : wins.find((x) => re.test(x.title)) || wins.find((x) => x.exe.toLowerCase() === w + '.exe');
+  if (!hit && !quiet) {
+    console.error(`[window] no window matches "${WINDOW}". Open windows:`);
+    for (const x of wins) console.error(`   ${x.exe.padEnd(22)} ${x.title}`);
+  }
+  return hit || null;
+}
+if (SOURCE === 'window') {
+  if (process.platform !== 'win32') { console.error('[window] window mode is Windows only'); process.exit(1); }
+  if (WINDOW === 'list') {
+    for (const x of listWindows()) console.log(`   ${x.exe.padEnd(22)} ${x.title}`);
+    process.exit(0);
+  }
+  // gfxcapture (Windows.Graphics.Capture) came with ffmpeg 8.1
+  const h = require('child_process').spawnSync(FFMPEG, ['-hide_banner', '-h', 'filter=gfxcapture'], { encoding: 'utf8' });
+  if (!/gfxcapture/.test(h.stdout || '') || /Unknown filter/i.test((h.stdout || '') + (h.stderr || ''))) {
+    console.error(`[window] ${FFMPEG} has no gfxcapture filter. Window mode needs ffmpeg 8.1 or newer: winget upgrade Gyan.FFmpeg`);
+    process.exit(1);
+  }
+  TARGET = TARGET || '1280x800';
+  WIN = findWindow(false);
+  if (!WIN) { console.error('[window] start the program first, or pass a part of its title: --window "Part of title"'); process.exit(1); }
+  console.log(`[window] capturing ${WIN.exe}: "${WIN.title}"`);
+}
 
 // ---------- Find the virtual monitor ----------
 // ddagrab only sees the monitors of ONE GPU (DXGI adapter). We try every adapter/output combination
@@ -272,14 +319,16 @@ let httpInputLogged = false;
 
 function startInputHelper() {
   if (process.platform !== 'win32') { console.log('[touch] Windows only'); return; }
-  const mons = listMonitors();
-  console.log('\n[touch] Monitors:');
+  if (SOURCE === 'window') inputMon = { window: true };
+  const mons = SOURCE === 'window' ? [] : listMonitors();
+  if (SOURCE !== 'window') console.log('\n[touch] Monitors:');
   for (const m of mons) console.log(`   ${m.nr}: ${m.name}  ${m.w}x${m.h} at ${m.x},${m.y}${m.primary ? '  (main display)' : ''}`);
   const [tw, th] = TARGET ? TARGET.toLowerCase().split('x').map(Number) : [0, 0];
-  inputMon = opt('input-monitor', '') ? mons.find((m) => m.nr === parseInt(opt('input-monitor', ''), 10))
+  if (SOURCE === 'window') console.log(`[touch] controlling the window "${WIN.title}"`);
+  else inputMon = opt('input-monitor', '') ? mons.find((m) => m.nr === parseInt(opt('input-monitor', ''), 10))
     : mons.find((m) => m.w === tw && m.h === th) || mons.find((m) => !m.primary) || mons[0];
   if (!inputMon) { console.error('[touch] no monitor found'); return; }
-  console.log(`[touch] controlling monitor ${inputMon.nr}: ${inputMon.name} ${inputMon.w}x${inputMon.h} at ${inputMon.x},${inputMon.y}  (other: --input-monitor N)`);
+  if (SOURCE !== 'window') console.log(`[touch] controlling monitor ${inputMon.nr}: ${inputMon.name} ${inputMon.w}x${inputMon.h} at ${inputMon.x},${inputMon.y}  (other: --input-monitor N)`);
   const ps = `Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class Inp {
@@ -301,6 +350,37 @@ public static class Inp {
     SendInput(2, a, Marshal.SizeOf(typeof(INPUT)));
   }
   public static void Text(string s) { foreach (char c in s) Key(0, c, 4); } // 4 = KEYEVENTF_UNICODE
+  // Window mode: frame pixel (window picture fitted into TW x TH with black bars) -> screen pixel
+  // in the window's client area. Asked on every touch, so moving or resizing the window is fine.
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  public static IntPtr Win = IntPtr.Zero; public static int TW, TH;
+  public static int[] Map(int fx, int fy) {
+    RECT r; if (!GetClientRect(Win, out r)) return null;
+    int cw = r.R - r.L, ch = r.B - r.T; if (cw <= 0 || ch <= 0) return null;
+    double s = Math.Min((double)TW / cw, (double)TH / ch), ox = (TW - cw * s) / 2, oy = (TH - ch * s) / 2;
+    POINT p; p.X = Math.Max(0, Math.Min(cw - 1, (int)Math.Floor((fx - ox) / s)));
+    p.Y = Math.Max(0, Math.Min(ch - 1, (int)Math.Floor((fy - oy) / s)));
+    ClientToScreen(Win, ref p); return new int[] { p.X, p.Y };
+  }
+  // The click lands on whatever is on top at that spot, so bring the window to the front first.
+  // Windows only lets the foreground thread do that, hence AttachThreadInput.
+  public static void Front() {
+    if (IsIconic(Win)) ShowWindow(Win, 9);              // 9 = SW_RESTORE
+    IntPtr fg = GetForegroundWindow(); if (fg == Win) return;
+    uint a = GetCurrentThreadId(), b = GetWindowThreadProcessId(fg, IntPtr.Zero);
+    AttachThreadInput(a, b, true); BringWindowToTop(Win); SetForegroundWindow(Win); AttachThreadInput(a, b, false);
+  }
   public static void Vk(ushort vk) {
     bool ext = vk == 0x2E || (vk >= 0x21 && vk <= 0x28); // Delete, PgUp/PgDn/End/Home, arrows
     Key(vk, 0, ext ? 1u : 0u);                           // 1 = KEYEVENTF_EXTENDEDKEY
@@ -309,12 +389,20 @@ public static class Inp {
 '@
 # Per-monitor DPI (V2) so coordinates are right even with different scaling per monitor
 if (-not [Inp]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [Inp]::SetProcessDPIAware() | Out-Null }
+[Inp]::TW = ${tw}; [Inp]::TH = ${th}
 while (($l = [Console]::In.ReadLine()) -ne $null) {
   $p = $l.Split(' ')
   if ($p[0] -eq 'T' -and $p.Length -ge 2) { [Inp]::Text([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1]))); continue }
   if ($p[0] -eq 'V' -and $p.Length -ge 2) { [Inp]::Vk([uint16]$p[1]); continue }
+  if ($p[0] -eq 'H' -and $p.Length -ge 2) { [Inp]::Win = [IntPtr]::new([long]$p[1]); continue }
   if ($p.Length -lt 3) { continue }
-  [Inp]::SetCursorPos([int]$p[1], [int]$p[2]) | Out-Null
+  $x = [int]$p[1]; $y = [int]$p[2]
+  if ([Inp]::Win -ne [IntPtr]::Zero) {
+    $q = [Inp]::Map($x, $y); if ($null -eq $q) { continue }
+    $x = $q[0]; $y = $q[1]
+    if ($p[0] -eq 'D' -or $p[0] -eq 'R') { [Inp]::Front() }
+  }
+  [Inp]::SetCursorPos($x, $y) | Out-Null
   switch ($p[0]) {
     'D' { [Inp]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }
     'U' { [Inp]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }
@@ -325,6 +413,7 @@ while (($l = [Console]::In.ReadLine()) -ne $null) {
   inputProc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
     Buffer.from(PS_QUIET + ps, 'utf16le').toString('base64')], { stdio: ['pipe', 'inherit', 'inherit'] });
   inputProc.on('exit', (c) => { console.error(`[touch] helper exited (code ${c})`); inputProc = null; });
+  if (WIN) inputProc.stdin.write(`H ${WIN.hwnd}\n`);
   process.on('exit', () => { if (inputProc) inputProc.kill(); });
 }
 
@@ -345,6 +434,11 @@ function frameToScreen(fx, fy) {
   return [Math.floor(m.x + sx * m.w), Math.floor(m.y + sy * m.h)];
 }
 
+function frameToPixels(fx, fy) {
+  const [tw, th] = TARGET.toLowerCase().split('x').map(Number);
+  return [Math.floor(Math.min(Math.max(fx, 0), 0.9999) * tw), Math.floor(Math.min(Math.max(fy, 0), 0.9999) * th)];
+}
+
 // Special keys the Echo keyboard may send: Backspace, Tab, Enter, Esc, PgUp, PgDn, End, Home, arrows, Delete
 const KEYS = [0x08, 0x09, 0x0D, 0x1B, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E];
 function handleInput(ev) {
@@ -357,7 +451,8 @@ function handleInput(ev) {
   if (ev.t === 'vk' && KEYS.includes(ev.k)) { inputProc.stdin.write(`V ${ev.k}\n`); return; }
   const cmd = { down: 'D', move: 'M', up: 'U', right: 'R', wheel: 'W' }[ev.t];
   if (!cmd || typeof ev.x !== 'number' || typeof ev.y !== 'number') return;
-  const [x, y] = frameToScreen(ev.x, ev.y);
+  // Window mode: frame pixels, the helper maps them into the window (it knows where it is now)
+  const [x, y] = SOURCE === 'window' ? frameToPixels(ev.x, ev.y) : frameToScreen(ev.x, ev.y);
   if (cmd === 'W') {
     const d = Math.max(-1200, Math.min(1200, Math.round(Number(ev.d) || 0)));
     if (d) inputProc.stdin.write(`W ${x} ${y} ${d}\n`);
@@ -394,6 +489,15 @@ function ffmpegArgs() {
   }
   let input;
   let vf;
+  if (SOURCE === 'window') {
+    // Windows.Graphics.Capture: one window, also when it's covered by others or GPU-drawn (browsers,
+    // Electron apps). Only the client area, fitted into the Echo's resolution with black bars,
+    // so resizing the window doesn't change the stream.
+    const [tw, th] = TARGET.toLowerCase().split('x').map(Number);
+    return ['-hide_banner', '-loglevel', 'warning',
+      '-filter_complex', `gfxcapture=hwnd=${WIN.hwnd}:max_framerate=${FPS}:width=${tw}:height=${th}:resize_mode=scale_aspect:scale_mode=bicubic,hwdownload,format=bgra${VIDEO ? '' : DECIMATE}`,
+      ...(VIDEO ? video.outputArgs(CODEC, FPS, encOpt) : [...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'])];
+  }
   if (SOURCE === 'ddagrab') {
     // Desktop Duplication API, captures exactly one monitor (virtual ones too).
     // ddagrab only sees the monitors of ONE GPU (DXGI adapter). On Intel+Nvidia laptops
@@ -429,6 +533,20 @@ const clients = new Set();
 let ff = null;
 
 function startCapture() {
+  if (SOURCE === 'window') {
+    // The window may have been closed (gfxcapture then ends): wait until the program is back
+    const w = findWindow(true);
+    if (!w) {
+      if (!startCapture.waiting) console.error(`[window] "${WINDOW}" is gone, waiting for it to come back ...`);
+      startCapture.waiting = true;
+      setTimeout(startCapture, 3000);
+      return;
+    }
+    if (startCapture.waiting || w.hwnd !== WIN.hwnd) console.log(`[window] capturing ${w.exe}: "${w.title}"`);
+    startCapture.waiting = false;
+    WIN = w;
+    if (inputProc) inputProc.stdin.write(`H ${WIN.hwnd}\n`);
+  }
   const a = ffmpegArgs();
   if (args.includes('--verbose')) console.log('[ffmpeg]', FFMPEG, a.join(' '));
   ff = spawn(FFMPEG, a, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -992,7 +1110,7 @@ if (STATS) setInterval(() => {
 }, 10000).unref();
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\nSource: ${SOURCE}${SOURCE === 'ddagrab' ? ' (monitor ' + DISPLAY + ')' : ''}, ${FPS} fps, ${TARGET ? 'output ' + TARGET : 'width ' + SCALE}`);
+  console.log(`\nSource: ${SOURCE}${SOURCE === 'ddagrab' ? ' (monitor ' + DISPLAY + ')' : ''}${WIN ? ' (' + WIN.exe + ')' : ''}, ${FPS} fps, ${TARGET ? 'output ' + TARGET : 'width ' + SCALE}`);
   if (!TUNNEL && !PUBLIC_URL) {
     console.log('Open on the Echo Show in the Silk browser:');
     for (const list of Object.values(os.networkInterfaces())) {
