@@ -634,8 +634,18 @@ function startNamedTunnel() {
   const cf = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', opt('tunnel-protocol', 'http2'),
     'run', '--url', `http://localhost:${PORT}`, NAMED.name], { stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false;
+  const recent = [];
+  // Not connected after 20 s: show what cloudflared said, that's where the reason is.
+  setTimeout(() => {
+    if (up) return;
+    console.error('\n[tunnel] \x1b[31mthe fixed tunnel is not connected after 20 s\x1b[0m. Last cloudflared output:');
+    console.error(recent.length ? recent.map((l) => '   ' + l).join('\n') : '   (nothing)');
+    console.error('[tunnel] Check: "cloudflared tunnel list" shows the tunnel, or start once with --quick-tunnel.');
+  }, 20000);
   const onData = (d) => {
     for (const line of d.toString().split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      recent.push(line.trim()); if (recent.length > 12) recent.shift();
       if (/ERR|failed/i.test(line)) console.log('[cloudflared]', line.trim());
       if (!up && /Registered tunnel connection/.test(line)) {
         up = true;
@@ -648,7 +658,10 @@ function startNamedTunnel() {
   cf.stdout.on('data', onData);
   cf.stderr.on('data', onData);
   cf.on('error', (e) => console.error(`[tunnel] cloudflared not found (${e.message}). Pass its path with --cloudflared.`));
-  cf.on('exit', (c) => console.error(`[tunnel] cloudflared exited (code ${c})`));
+  cf.on('exit', (c) => {
+    console.error(`[tunnel] cloudflared exited (code ${c}). Last output:`);
+    console.error(recent.map((l) => '   ' + l).join('\n'));
+  });
   process.on('exit', () => cf.kill());
 }
 
