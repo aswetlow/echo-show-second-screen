@@ -627,8 +627,26 @@ function autoDeploy(onSuccess) {
   });
 }
 
+// cloudflared before 2025.4.1 buffers responses like the MJPEG stream (it only flushes SSE and gRPC).
+// Frames then arrive late or in bursts. Warn at start.
+function checkCloudflaredVersion(bin) {
+  try {
+    const out = execFileSync(bin, ['--version'], { encoding: 'utf8' });
+    const m = /(\d{4})\.(\d+)\.(\d+)/.exec(out);
+    if (!m) return;
+    const v = [+m[1], +m[2], +m[3]], min = [2025, 4, 1];
+    const old = v[0] !== min[0] ? v[0] < min[0] : v[1] !== min[1] ? v[1] < min[1] : v[2] < min[2];
+    if (old) {
+      console.error(`\n[tunnel] \x1b[31mcloudflared ${m[0]} is too old\x1b[0m: before 2025.4.1 it buffers the video stream, so the Echo`);
+      console.error('[tunnel] shows changes late. Update: winget install Cloudflare.cloudflared, or replace the exe with');
+      console.error('[tunnel] https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe\n');
+    }
+  } catch (e) { /* not found: reported when the tunnel starts */ }
+}
+
 function startNamedTunnel() {
   const bin = opt('cloudflared', 'cloudflared');
+  checkCloudflaredVersion(bin);
   PUBLIC_URL = `https://${NAMED.host}`;
   console.log(`[tunnel] starting fixed tunnel ${NAMED.name} -> ${PUBLIC_URL}`);
   updateSkillEndpoint(PUBLIC_URL);
@@ -676,6 +694,7 @@ function startNamedTunnel() {
 
 function startTunnel() {
   const bin = opt('cloudflared', 'cloudflared');
+  checkCloudflaredVersion(bin);
   console.log('[tunnel] starting cloudflared quick tunnel ...');
   // http2 by default: QUIC (UDP 7844) is blocked in many networks. --tunnel-protocol quic|auto to change.
   const cf = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', opt('tunnel-protocol', 'http2'), '--url', `http://localhost:${PORT}`], { stdio: ['ignore', 'pipe', 'pipe'] });
