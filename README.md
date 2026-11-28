@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/c93661e0-541c-4ed2-a0f9-a2f4e9cc082f
 - Windows gets a **virtual monitor** (an indirect display driver). You drag windows onto it like onto any other screen.
 - A tiny Node.js server captures that monitor with ffmpeg and streams it to the Echo Show.
 - You start it by voice through a custom Alexa skill in developer mode. **No Lambda:** your PC is the skill backend, reached through a Cloudflare tunnel.
-- **Touch:** tap = click, drag = drag, hold = right click, two fingers = scroll. A keyboard button opens a keyboard on the Echo that types into the focused Windows window.
+- **Touch:** tap = click, drag = drag, hold = right click, two fingers = scroll. A faint ring under the finger shows the touch at once, before the picture from the PC catches up (it grows when a hold becomes a right click). A keyboard button opens a keyboard on the Echo that types into the focused Windows window.
 - **Only changed frames are sent.** An idle desktop costs almost no bandwidth.
 - A hidden, muted looping video keeps the Echo from going to sleep.
 - **Zero npm dependencies.** Node, ffmpeg, cloudflared and the ASK CLI are all you need.

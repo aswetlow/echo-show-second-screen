@@ -31,11 +31,19 @@
   #kb button.mid { flex: 1.5; }
   #stats { position: fixed; left: 8px; top: 8px; display: none; font: 15px/1.35 monospace; color: #0f0;
            background: rgba(0,0,0,.7); padding: 6px 9px; border-radius: 6px; pointer-events: none; white-space: pre; }
+  /* Touch feedback: drawn by the Echo itself, so it appears at once, before the PC's picture catches up */
+  #touch { position: fixed; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%;
+           border: 2px solid rgba(255,255,255,.55); background: rgba(255,255,255,.12);
+           box-shadow: 0 0 0 1px rgba(0,0,0,.25); pointer-events: none; opacity: 0;
+           transition: opacity .25s ease-out, width .15s, height .15s, margin .15s; }
+  #touch.on { opacity: 1; transition: width .15s, height .15s, margin .15s; }
+  #touch.long { width: 60px; height: 60px; margin: -30px 0 0 -30px; background: rgba(255,255,255,.22); }
 </style>
 </head>
 <body>
 <img id="screen" alt="">
 <div id="hint">Tap for fullscreen</div>
+<div id="touch"></div>
 <!-- Opens/closes the on-screen keyboard (touch mode only) -->
 <button id="kbd" title="Keyboard" aria-label="Keyboard">&#9000;</button>
 <div id="kb"></div>
@@ -367,6 +375,11 @@ function framePos(ev) {
 
 var start = null, dragging = false, longTimer = null, longDone = false;
 // Two fingers = scrolling: vertical movement of the midpoint -> mouse wheel (120 = one notch)
+var touchDot = document.getElementById('touch');
+function dot(ev, state) {           // state: 'on', 'long' or '' (fade out)
+  if (ev) touchDot.style.transform = 'translate(' + ev.clientX + 'px,' + ev.clientY + 'px)';
+  touchDot.className = state === 'long' ? 'on long' : state;
+}
 var pointers = {}, scrolling = false, scrollLastY = 0, scrollAcc = 0, scrollPos = null;
 function midpoint() {
   var ids = Object.keys(pointers); if (ids.length < 2) return null;
@@ -377,13 +390,14 @@ img.addEventListener('pointerdown', function (ev) {
   if (!touchOn) return;
   ev.preventDefault();
   pointers[ev.pointerId] = { clientX: ev.clientX, clientY: ev.clientY };
+  dot(ev, 'on');
   if (Object.keys(pointers).length === 2) {
     // cancel the single-finger gesture, start scroll mode
     clearTimeout(longTimer);
     if (dragging && start) send('up', start);
     start = null; dragging = false; longDone = true;
     scrolling = true; scrollAcc = 0;
-    var m = midpoint(); scrollLastY = m.clientY; scrollPos = framePos(m);
+    var m = midpoint(); scrollLastY = m.clientY; scrollPos = framePos(m); dot(m, 'on');
     try { img.setPointerCapture(ev.pointerId); } catch (e) {}
     return;
   }
@@ -393,7 +407,7 @@ img.addEventListener('pointerdown', function (ev) {
   try { img.setPointerCapture(ev.pointerId); } catch (e) {}
   clearTimeout(longTimer);
   longTimer = setTimeout(function () {
-    if (start && !dragging) { longDone = true; send('right', start); }
+    if (start && !dragging) { longDone = true; send('right', start); dot(null, 'long'); }
   }, 600);
 });
 img.addEventListener('pointermove', function (ev) {
@@ -401,6 +415,7 @@ img.addEventListener('pointermove', function (ev) {
   if (pointers[ev.pointerId]) pointers[ev.pointerId] = { clientX: ev.clientX, clientY: ev.clientY };
   if (scrolling) {
     var m = midpoint(); if (!m || !scrollPos) return;
+    dot(m, 'on');
     scrollAcc += m.clientY - scrollLastY; scrollLastY = m.clientY;
     var notches = Math.trunc(scrollAcc / 25);          // 25 px of finger travel = one notch
     if (notches) { scrollAcc -= notches * 25; send('wheel', { x: scrollPos.x, y: scrollPos.y, d: notches * 120 }); }
@@ -408,6 +423,7 @@ img.addEventListener('pointermove', function (ev) {
   }
   if (!start || longDone) return;
   var p = framePos(ev); if (!p) return;
+  dot(ev, 'on');
   if (!dragging && Math.abs(p.px - start.px) + Math.abs(p.py - start.py) > 10) {
     dragging = true; clearTimeout(longTimer);
     send('down', start);
@@ -416,6 +432,7 @@ img.addEventListener('pointermove', function (ev) {
 });
 function endPointer(ev) {
   delete pointers[ev.pointerId];
+  if (!Object.keys(pointers).length) dot(null, '');
   if (scrolling) { if (!Object.keys(pointers).length) scrolling = false; return; }
   if (!touchOn || !start) return;
   clearTimeout(longTimer);
