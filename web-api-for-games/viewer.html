@@ -348,7 +348,7 @@ function onVideoFrame(buf) {
   var u = new Uint8Array(buf), key = u[0] === 1;
   var at = new DataView(buf, 1, 8).getFloat64(0);
   // Decoder falls behind: skip to the next keyframe instead of piling up delay
-  if (!key && decoder.decodeQueueSize > 2) { waitKey = true; }
+  if (!key && decoder.decodeQueueSize > 6) { waitKey = true; }
   if (waitKey && !key) { dropped++; return; }
   waitKey = false;
   decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(at * 1000), data: u.subarray(9) }));

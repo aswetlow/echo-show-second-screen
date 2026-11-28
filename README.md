@@ -194,7 +194,7 @@ By default every frame is a JPEG. With `--codec h264` the server encodes real vi
 .\start.cmd --codec h264 --encoder h264_nvenc   # Nvidia GPU (h264_qsv: Intel, h264_amf: AMD)
 ```
 
-Frames go over the WebSocket and are drawn on a canvas, touch works as before. Defaults: 30 fps, 6 Mbit/s (`--bitrate 4M` for less), one keyframe per second. Needs WebCodecs with H.264 on the Echo: `--stats` shows it in the overlay (`web … WebCodecs yes, H.264 yes`; tested on an Echo Show with Chrome 108). `--codec vp8` exists for testing in browsers without H.264.
+Frames go over the WebSocket and are drawn on a canvas, touch works as before. Defaults: 30 fps, 6 Mbit/s (`--bitrate 4M` for less), two keyframes per second. Needs WebCodecs with H.264 on the Echo: `--stats` shows it in the overlay (`web … WebCodecs yes, H.264 yes`; tested on an Echo Show with Chrome 108). `--codec vp8` exists for testing in browsers without H.264.
 
 ## Measuring
 

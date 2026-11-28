@@ -10,7 +10,9 @@
 // then binary messages: 1 byte (1 = keyframe, 0 = delta) + the encoded frame.
 
 function outputArgs(codec, fps, opt) {
-  const g = String(Math.max(1, Math.round(fps)));   // one keyframe per second: new viewers start fast
+  // Two keyframes per second: new viewers start fast, and a viewer that had to skip frames
+  // (it waits for the next keyframe) freezes for at most half a second
+  const g = String(Math.max(1, Math.round(fps / 2)));
   const br = opt('bitrate', '6M');
   if (codec === 'vp8') {
     return ['-pix_fmt', 'yuv420p', '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-lag-in-frames', '0',
