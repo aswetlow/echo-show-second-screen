@@ -154,12 +154,25 @@ All of these resolutions are already in [`driver/vdd_settings.xml`](driver/vdd_s
 
 Windows only for now. macOS would need a different virtual display and capture path.
 
+## Optional: fixed tunnel on your own domain
+
+Quick tunnels get a new URL on every start, so the skill is re-deployed each time and you wait about a minute. If you have a domain on Cloudflare (free plan is enough), set up a fixed tunnel once:
+
+```
+cd web-api-for-games
+node server.js --setup-tunnel echo.example.com
+```
+
+It logs you in to Cloudflare (browser, pick your domain), creates the tunnel `echo-show-second-screen`, points `echo.example.com` to it and saves `tunnel.json`. The next `.\start.cmd` deploys the skill once. From then on every start is **ready right away**. `--quick-tunnel` goes back to random quick tunnels for one start; delete `tunnel.json` to go back for good.
+
+The same access key protection applies: without the random key `k` the page answers 403.
+
 ## Limitations
 
 - **Latency and frame rate** are fine for chat, email, dashboards or music controls. Not for games or video.
   The Echo isn't the bottleneck, it only shows JPEGs. Most of the lag is the network: Alexa skills need a public HTTPS URL, so every frame goes from your PC through the Cloudflare tunnel and back to the Echo. The [Silk version](silk-browser/README.md) stays in your LAN and skips that round trip.
 - The PC has to run the server while you use the screen.
-- Free Cloudflare quick tunnels get a new URL on every start, so the server re-deploys the skill each time (about a minute). A named tunnel with your own domain avoids that.
+- Free Cloudflare quick tunnels get a new URL on every start, so the server re-deploys the skill each time (about a minute). A fixed tunnel on your own domain avoids that, see [Fixed tunnel on your own domain](#optional-fixed-tunnel-on-your-own-domain).
 - Alexa web apps end after at most 30 minutes without interaction. Whether the built-in keep-alive extends that is still being tested.
 - The skill start occasionally fails with "There was a problem with the requested skill's response". Saying it again usually works.
 - No pinch zoom. The Echo keyboard is fine for short text only.

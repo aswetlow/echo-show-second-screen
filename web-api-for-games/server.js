@@ -19,6 +19,8 @@
 //   --probe               list every GPU/monitor combination and exit
 //   --adapter N --display N --target WxH   pick the monitor by hand
 //   --input-monitor N     which Windows monitor touch controls (number from the monitor list)
+//   --setup-tunnel HOST   one-time: fixed Cloudflare tunnel on your domain (e.g. echo.example.com)
+//   --quick-tunnel        ignore tunnel.json, use a random quick tunnel again
 //   --public-url URL      fixed HTTPS URL instead of a quick tunnel (e.g. a named Cloudflare tunnel)
 //   --key SECRET          fixed access key instead of a random one per start
 //   --tunnel-protocol P   http2 (default), quic or auto
@@ -92,6 +94,36 @@ function listMonitors() {
     console.error('[monitors] could not be read:', e.message);
     return [];
   }
+}
+
+// ---------- Fixed tunnel on your own domain (optional) ----------
+// One-time setup:  node server.js --setup-tunnel echo.example.com
+// (the domain must be on Cloudflare). Afterwards start.cmd uses this tunnel instead of a quick tunnel:
+// fixed URL, so the skill is deployed only once and starts without waiting.
+const TUNNEL_FILE = path.join(__dirname, 'tunnel.json');
+const TUNNEL_NAME = 'echo-show-second-screen';
+let NAMED = null;
+try { if (!args.includes('--quick-tunnel')) NAMED = JSON.parse(fs.readFileSync(TUNNEL_FILE, 'utf8')); } catch (e) { /* no fixed tunnel */ }
+
+if (args.includes('--setup-tunnel')) {
+  const host = opt('setup-tunnel', '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!host || !host.includes('.')) { console.error('Usage: node server.js --setup-tunnel echo.example.com'); process.exit(1); }
+  const { spawnSync } = require('child_process');
+  const bin = opt('cloudflared', 'cloudflared');
+  const cf = (a) => spawnSync(bin, a, { stdio: 'inherit' }).status;
+  const cert = path.join(os.homedir(), '.cloudflared', 'cert.pem');
+  if (!fs.existsSync(cert)) {
+    console.log('\n[setup] 1/3 Log in to Cloudflare. A browser opens: pick the domain of ' + host + '.');
+    if (cf(['tunnel', 'login']) !== 0) process.exit(1);
+  } else console.log('[setup] 1/3 Already logged in to Cloudflare');
+  console.log(`\n[setup] 2/3 Creating the tunnel "${TUNNEL_NAME}" ...`);
+  if (cf(['tunnel', 'create', TUNNEL_NAME]) !== 0) console.log('[setup]     (probably exists already, using it)');
+  console.log(`\n[setup] 3/3 Pointing ${host} to the tunnel ...`);
+  if (cf(['tunnel', 'route', 'dns', '--overwrite-dns', TUNNEL_NAME, host]) !== 0) { console.error('[setup] DNS route failed, see above'); process.exit(1); }
+  fs.writeFileSync(TUNNEL_FILE, JSON.stringify({ name: TUNNEL_NAME, host }, null, 2));
+  console.log(`\n[setup] Done. Saved in tunnel.json. Now run start.cmd: the skill is deployed once to https://${host}/alexa,`);
+  console.log('[setup] after that every start is ready right away. Back to quick tunnels: --quick-tunnel (or delete tunnel.json).');
+  process.exit(0);
 }
 
 // ---------- Make sure the virtual monitor is on ----------
@@ -540,14 +572,26 @@ function isRemote(req) {
 function updateSkillEndpoint(publicUrl) {
   try {
     const j = JSON.parse(fs.readFileSync(SKILL_JSON, 'utf8'));
+    const old = ((j.manifest.apis.custom.endpoint || {}).uri) || '';
+    if (old === `${publicUrl}/alexa`) return false;
     j.manifest.apis.custom.endpoint = { uri: `${publicUrl}/alexa`, sslCertificateType: 'Wildcard' };
     fs.writeFileSync(SKILL_JSON, JSON.stringify(j, null, 2));
     console.log(`[skill] Endpoint written to skill-package/skill.json: ${publicUrl}/alexa`);
-  } catch (e) { console.error('[skill] skill.json not updated:', e.message); }
+    return true;
+  } catch (e) { console.error('[skill] skill.json not updated:', e.message); return false; }
 }
 
 // The quick tunnel URL changes on every start, so push the new endpoint to Amazon automatically.
 // Turn off with --no-deploy.
+function printReady(note) {
+  const g = '\x1b[32m', r = '\x1b[0m';
+  const rows = ['', `READY  (${note})`, '', 'Say "Alexa, open second screen"', 'German Echo: "Alexa, öffne zweiten Bildschirm"', ''];
+  const w = Math.max(...rows.map((t) => t.length)) + 4;
+  console.log(`\n${g}  ┌${'─'.repeat(w)}┐${r}`);
+  for (const t of rows) console.log(`${g}  │  ${t.padEnd(w - 2)}│${r}`);
+  console.log(`${g}  └${'─'.repeat(w)}┘${r}\n`);
+}
+
 let deploying = false; // the [status] line stays quiet while the deploy spinner runs
 function autoDeploy() {
   console.log('\n[skill] Deploying the skill with the new tunnel URL (about 1 minute).');
@@ -573,18 +617,39 @@ function autoDeploy() {
     process.stdout.write('\r\x1b[K');
     const sec = Math.round((Date.now() - t0) / 1000);
     if (code === 0) {
-      const g = '\x1b[32m', r = '\x1b[0m';
-      const rows = ['', `READY  (deploy took ${sec} s)`, '', 'Say "Alexa, open second screen"', 'German Echo: "Alexa, öffne zweiten Bildschirm"', ''];
-      const w = Math.max(...rows.map((t) => t.length)) + 4;
-      console.log(`${g}  ┌${'─'.repeat(w)}┐${r}`);
-      for (const t of rows) console.log(`${g}  │  ${t.padEnd(w - 2)}│${r}`);
-      console.log(`${g}  └${'─'.repeat(w)}┘${r}\n`);
+      printReady(`deploy took ${sec} s`);
     }
     else {
       console.error(`\n[skill] Deploy FAILED (code ${code}). Last output:`);
       console.error(out.trim().split(/\r?\n/).slice(-15).join('\n'));
     }
   });
+}
+
+function startNamedTunnel() {
+  const bin = opt('cloudflared', 'cloudflared');
+  PUBLIC_URL = `https://${NAMED.host}`;
+  console.log(`[tunnel] starting fixed tunnel ${NAMED.name} -> ${PUBLIC_URL}`);
+  const needsDeploy = updateSkillEndpoint(PUBLIC_URL);
+  const cf = spawn(bin, ['tunnel', '--no-autoupdate', '--protocol', opt('tunnel-protocol', 'http2'),
+    'run', '--url', `http://localhost:${PORT}`, NAMED.name], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let up = false;
+  const onData = (d) => {
+    for (const line of d.toString().split(/\r?\n/)) {
+      if (/ERR|failed/i.test(line)) console.log('[cloudflared]', line.trim());
+      if (!up && /Registered tunnel connection/.test(line)) {
+        up = true;
+        console.log(`[tunnel] connected. Test in a browser:  ${PUBLIC_URL}/?k=${KEY}`);
+        if (needsDeploy && !args.includes('--no-deploy')) autoDeploy();
+        else printReady('fixed tunnel, no deploy needed');
+      }
+    }
+  };
+  cf.stdout.on('data', onData);
+  cf.stderr.on('data', onData);
+  cf.on('error', (e) => console.error(`[tunnel] cloudflared not found (${e.message}). Pass its path with --cloudflared.`));
+  cf.on('exit', (c) => console.error(`[tunnel] cloudflared exited (code ${c})`));
+  process.on('exit', () => cf.kill());
 }
 
 function startTunnel() {
@@ -768,6 +833,7 @@ server.listen(PORT, '0.0.0.0', () => {
   }
   console.log('');
   if (PUBLIC_URL) { updateSkillEndpoint(PUBLIC_URL); console.log(`[skill] Test in a browser: ${PUBLIC_URL}/?k=${KEY}`); }
+  else if (TUNNEL && NAMED) startNamedTunnel();
   else if (TUNNEL) startTunnel();
   if (TOUCH) startInputHelper();
   startCapture();
