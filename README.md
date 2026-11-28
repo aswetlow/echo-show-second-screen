@@ -185,6 +185,17 @@ The certificate is renewed at start when it has less than 30 days left (needs th
 
 > Untested: whether the Echo's web view opens a page that resolves to a private IP. Amazon's docs only ask for "public HTTPS with a trusted certificate".
 
+## Optional: H.264 instead of JPEG
+
+By default every frame is a JPEG. With `--codec h264` the server encodes real video instead, and the Echo decodes it in hardware with WebCodecs. That's roughly a tenth of the data and allows smooth 30 fps.
+
+```
+.\start.cmd --codec h264                        # libx264 on the CPU
+.\start.cmd --codec h264 --encoder h264_nvenc   # Nvidia GPU (h264_qsv: Intel, h264_amf: AMD)
+```
+
+Frames go over the WebSocket and are drawn on a canvas, touch works as before. Defaults: 30 fps, 6 Mbit/s (`--bitrate 4M` for less), one keyframe per second. Needs WebCodecs with H.264 on the Echo: `--stats` shows it in the overlay (`web … WebCodecs yes, H.264 yes`; tested on an Echo Show with Chrome 108). `--codec vp8` exists for testing in browsers without H.264.
+
 ## Measuring
 
 - **`.\start.cmd --stats`** shows an overlay on the Echo (round trip Echo ↔ PC over the WebSocket, frames per second, Mbit/s, kB per frame) and prints the same numbers to the console every 10 seconds, with `via LAN` or `via tunnel`. Run it once with and once with `--no-lan` to compare.

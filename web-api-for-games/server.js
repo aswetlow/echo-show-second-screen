@@ -23,6 +23,9 @@
 //   --quick-tunnel        ignore tunnel.json, use a random quick tunnel again
 //   --setup-lan HOST --email ADDR   one-time: picture straight over your LAN (see lan.js)
 //   --no-lan              ignore lan.json, picture through the tunnel again
+//   --codec h264          real video codec instead of JPEGs (WebCodecs on the Echo, see video.js)
+//   --encoder E           with --codec h264: libx264 (default), h264_nvenc, h264_qsv, h264_amf
+//   --bitrate 6M          with --codec h264
 //   --stats               measurement overlay on the Echo + numbers in the console every 10 s
 //   --public-url URL      fixed HTTPS URL instead of a quick tunnel (e.g. a named Cloudflare tunnel)
 //   --key SECRET          fixed access key instead of a random one per start
@@ -49,7 +52,11 @@ function opt(name, def) {
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : def;
 }
 const PORT = parseInt(opt('port', '8080'), 10);
-const FPS = parseInt(opt('fps', '10'), 10);
+// --codec h264: real video codec over the WebSocket (see video.js). mjpeg (default): JPEG stream.
+const CODEC = opt('codec', 'mjpeg');
+const VIDEO = CODEC !== 'mjpeg';
+const video = require('./video.js');
+const FPS = parseInt(opt('fps', VIDEO ? '30' : '10'), 10);
 const QUALITY = parseInt(opt('quality', '6'), 10); // ffmpeg -q:v, 2 = best, 31 = worst
 const SCALE = opt('scale', '1280');                // target width in px, "0" = no scaling
 const SOURCE = opt('source', 'ddagrab');           // ddagrab | gdigrab | test
@@ -390,8 +397,8 @@ function ffmpegArgs() {
     // and for virtual monitors the right one often sits on adapter 1 or 2 -> --adapter N.
     return ['-hide_banner', '-loglevel', 'warning',
       '-init_hw_device', `d3d11va=dda:${ADAPTER}`, '-filter_hw_device', 'dda',
-      '-filter_complex', `ddagrab=output_idx=${DISPLAY}:framerate=${FPS}:draw_mouse=1,hwdownload,format=bgra${scale}${DECIMATE}`,
-      ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
+      '-filter_complex', `ddagrab=output_idx=${DISPLAY}:framerate=${FPS}:draw_mouse=1,hwdownload,format=bgra${scale}${VIDEO ? '' : DECIMATE}`,
+      ...(VIDEO ? video.outputArgs(CODEC, FPS, opt) : [...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY), '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'])];
   } else if (SOURCE === 'gdigrab') {
     input = ['-f', 'gdigrab', '-framerate', String(FPS), '-draw_mouse', '1',
       '-offset_x', String(region ? region.x : opt('offset-x', '1920')),
@@ -406,6 +413,7 @@ function ffmpegArgs() {
   // -flush_packets 1: write every JPEG out at once. Otherwise ffmpeg keeps the end of each frame
   // in its 32 KB output buffer until the next frame pushes it out (one frame late, and with
   // "only changed frames" the last change would wait for the next one).
+  if (VIDEO) return ['-hide_banner', '-loglevel', 'warning', ...input, '-vf', vf, ...video.outputArgs(CODEC, FPS, opt)];
   return ['-hide_banner', '-loglevel', 'warning', ...input,
     '-vf', vf + DECIMATE, ...FPS_MODE, '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', String(QUALITY),
     '-flush_packets', '1', '-f', 'mjpeg', 'pipe:1'];
@@ -427,8 +435,12 @@ function startCapture() {
     const lines = d.toString().split(/\r?\n/).filter((l) => l.trim() && !/deprecated pixel format/.test(l));
     if (lines.length) process.stderr.write(lines.join('\n') + '\n');
   });
+  if (VIDEO) {
+    const push = video.createParser(CODEC, onVideoConfig, onVideoFrame);
+    ff.stdout.on('data', push);
+  }
   let buf = Buffer.alloc(0);
-  ff.stdout.on('data', (chunk) => {
+  if (!VIDEO) ff.stdout.on('data', (chunk) => {
     buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
     // A JPEG starts with FF D8 and ends with FF D9. Thanks to byte stuffing
     // FF D9 never appears inside the image data, so this search is enough.
@@ -450,6 +462,47 @@ function startCapture() {
     ff = null;
     setTimeout(startCapture, 2000);
   });
+}
+
+// ---------- Video mode: frames to every WebSocket viewer ----------
+// New viewers get the decoder setup plus all frames since the last keyframe, so the picture shows up
+// at once. A viewer that falls behind skips frames until the next keyframe (a video decoder can't
+// skip single frames).
+let videoCfg = null;
+let gop = [];
+function wsSendBin(socket, key, data) {
+  const len = data.length + 1;
+  let h;
+  if (len < 126) h = Buffer.from([0x82, len]);
+  else if (len < 65536) h = Buffer.from([0x82, 126, len >> 8, len & 255]);
+  else { h = Buffer.alloc(10); h[0] = 0x82; h[1] = 127; h.writeUInt32BE(0, 2); h.writeUInt32BE(len, 6); }
+  try { socket.write(Buffer.concat([h, Buffer.from([key ? 1 : 0]), data])); } catch (e) { /* closed */ }
+}
+function onVideoConfig(cfg) {
+  videoCfg = cfg;
+  console.log(`[video] ${cfg.codec}${cfg.width ? ' ' + cfg.width + 'x' + cfg.height : ''}`);
+  for (const s of wsSockets) wsSend(s, { t: 'cfg', ...cfg });
+}
+function onVideoFrame(key, data) {
+  frameCount++;
+  if (key) gop = [];
+  gop.push([key, data]);
+  if (gop.length > 300) gop = [];
+  statFrames++; statBytes += data.length;
+  for (const s of wsSockets) {
+    if (!s._videoReady) continue;
+    if (s.writableLength > 2e6) { s._needKey = true; continue; }   // too slow: drop until next keyframe
+    if (s._needKey && !key) continue;
+    s._needKey = false;
+    wsSendBin(s, key, data);
+  }
+}
+function startVideoFor(socket) {
+  if (!VIDEO) return;
+  socket._videoReady = true;
+  if (!videoCfg) return;   // config is sent to everyone when ffmpeg starts
+  wsSend(socket, { t: 'cfg', ...videoCfg });
+  for (const [k, d] of gop) wsSendBin(socket, k, d);
 }
 
 let lastSent = 0;
@@ -539,7 +592,7 @@ function say(locale, key) {
 function startDirective(host) {
   // LAN mode: the picture comes straight from the PC, only /alexa uses the tunnel
   const base = (LAN && LAN.url) || PUBLIC_URL || `https://${host}`;
-  const q = `alexa=1&k=${encodeURIComponent(KEY)}${SKILL_MODE === 'poll' ? '&mode=poll' : ''}${STATS ? '&stats=1' : ''}`;
+  const q = `alexa=1&k=${encodeURIComponent(KEY)}${SKILL_MODE === 'poll' ? '&mode=poll' : ''}${STATS ? '&stats=1' : ''}${VIDEO ? '&codec=' + CODEC : ''}`;
   return {
     type: 'Alexa.Presentation.HTML.Start',
     data: {},
@@ -800,7 +853,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/config.json') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    return res.end(JSON.stringify({ touch: TOUCH, stats: STATS }));
+    return res.end(JSON.stringify({ touch: TOUCH, stats: STATS, codec: CODEC }));
   }
   if (url.pathname === '/keepawake.mp4') {
     // Tiny black looping video: active media playback keeps many devices awake.
@@ -852,7 +905,7 @@ function onFrameTo(res, frame) {
 server.on('upgrade', (req, socket) => {
   const url = new URL(req.url, 'http://x');
   const wsKey = req.headers['sec-websocket-key'];
-  if (url.pathname !== '/ws' || !wsKey || !(TOUCH || STATS) || (isRemote(req) && url.searchParams.get('k') !== KEY)) {
+  if (url.pathname !== '/ws' || !wsKey || !(TOUCH || STATS || VIDEO) || (isRemote(req) && url.searchParams.get('k') !== KEY)) {
     socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
     return;
   }
@@ -862,6 +915,7 @@ server.on('upgrade', (req, socket) => {
   socket.setNoDelay(true);
   socket._via = req.socket.encrypted ? 'LAN' : isRemote(req) ? 'tunnel' : 'local';
   wsSockets.add(socket);
+  startVideoFor(socket);
   console.log(`\n[touch] WebSocket connected: ${req.socket.remoteAddress} (${socket._via})`);
   let buf = Buffer.alloc(0);
   socket.on('data', (chunk) => {

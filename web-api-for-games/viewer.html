@@ -48,6 +48,16 @@
 // Default: MJPEG stream in an img tag (the browser swaps the frames itself).
 // If the stream fails or ?mode=poll is set, the page polls single frames instead.
 var img = document.getElementById('screen');
+// Video mode (?codec=h264): a canvas replaces the img, frames come over the WebSocket (WebCodecs).
+// Same id and CSS, so touch handling below works unchanged.
+var codec = new URLSearchParams(location.search).get('codec') || 'mjpeg';
+var videoMode = codec !== 'mjpeg';
+if (videoMode) {
+  var cv = document.createElement('canvas');
+  cv.id = 'screen'; cv.width = 1280; cv.height = 800;
+  img.parentNode.replaceChild(cv, img);
+  img = cv;
+}
 var hint = document.getElementById('hint');
 var params = new URLSearchParams(location.search);
 var mode = params.get('mode') || 'mjpeg';
@@ -70,7 +80,7 @@ function startPoll() {
 }
 // Watchdog: reconnect when the MJPEG stream stalls.
 setInterval(function () {
-  if (streamStarted && mode === 'mjpeg' && !img.complete && img.naturalWidth === 0) startMjpeg();
+  if (streamStarted && mode === 'mjpeg' && !videoMode && !img.complete && img.naturalWidth === 0) startMjpeg();
 }, 10000);
 
 // Start the stream only after the page has finished loading: an MJPEG image never "finishes",
@@ -79,7 +89,7 @@ setInterval(function () {
 var streamStarted = false;
 function startStream() {
   if (streamStarted) return; streamStarted = true;
-  if (mode === 'poll') startPoll(); else startMjpeg();
+  if (videoMode) openWs(); else if (mode === 'poll') startPoll(); else startMjpeg();
 }
 if (document.readyState === 'complete') setTimeout(startStream, 0);
 else window.addEventListener('load', function () { setTimeout(startStream, 0); });
@@ -126,6 +136,8 @@ if (params.get('alexa') === '1') {
 var touchOn = false;
 var statsOn = params.get('stats') === '1';
 fetch('/config.json?x=1' + key).then(function (r) { return r.json(); }).then(function (c) {
+  // Server runs a video codec but the URL doesn't say so (e.g. opened by hand): reload in video mode
+  if (c.codec && c.codec !== 'mjpeg' && !videoMode) { params.set('codec', c.codec); location.search = params.toString(); return; }
   if (c.stats) statsOn = true;
   if (statsOn) startStats();
   if (!c.touch) return;
@@ -139,11 +151,12 @@ fetch('/config.json?x=1' + key).then(function (r) { return r.json(); }).then(fun
 // Prefer WebSocket (one open connection, no per-gesture request cost), otherwise HTTP.
 var ws = null;
 function openWs() {
-  if (ws || (!touchOn && !statsOn) || params.get('ws') === '0') return; // ?ws=0 forces HTTP (for debugging)
+  if (ws || (!touchOn && !statsOn && !videoMode) || (params.get('ws') === '0' && !videoMode)) return; // ?ws=0 forces HTTP (for debugging)
   try {
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?x=1' + key);
     ws.onclose = function () { ws = null; setTimeout(openWs, 2000); };
     ws.onerror = function () {};
+    ws.binaryType = 'arraybuffer';
     ws.onmessage = onWsMessage;
   } catch (e) { ws = null; }
 }
@@ -280,20 +293,64 @@ function startStats() {
   }, 1000);
 }
 function onWsMessage(ev) {
+  if (typeof ev.data !== 'string') { onVideoFrame(ev.data); return; }
   var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+  if (m.t === 'cfg') { onVideoConfig(m); return; }
   if (m.t !== 'pong') return;
   lastRtt = Math.round(performance.now() - m.c);
   rtts.push(lastRtt); if (rtts.length > 30) rtts.shift();
   var sorted = rtts.slice().sort(function (a, b) { return a - b; });
   statsEl.textContent = 'via   ' + location.hostname + '\n' + browserInfo + '\n' +
     'ping  ' + lastRtt + ' ms (median ' + sorted[sorted.length >> 1] + ')\n' +
-    'sent  ' + m.fps + ' fps, ' + m.mbit + ' Mbit/s, ' + m.kb + ' kB/frame';
+    'sent  ' + m.fps + ' fps, ' + m.mbit + ' Mbit/s, ' + m.kb + ' kB/frame' +
+    (videoMode ? '\nshown ' + shownFps + ' fps, ' + (videoCfg ? videoCfg.codec + ' ' + videoHw : '-') + ', errors ' + decodeErrors + ', queue ' + (decoder ? decoder.decodeQueueSize : '-') : '');
+}
+
+// ---------- Video decoding (WebCodecs) ----------
+var videoHw = '?', decodeErrors = 0;
+var decoder = null, videoCfg = null, waitKey = true, vts = 0, shown = 0, shownFps = 0;
+var vctx = videoMode ? img.getContext('2d') : null;
+setInterval(function () { shownFps = shown; shown = 0; }, 1000);
+function onVideoConfig(cfg) {
+  videoCfg = cfg;
+  if (!('VideoDecoder' in window)) { hint.textContent = 'This browser has no WebCodecs. Start the server without --codec'; hint.style.opacity = 1; return; }
+  try { if (decoder) decoder.close(); } catch (e) {}
+  decoder = new VideoDecoder({
+    output: function (frame) {
+      if (img.width !== frame.displayWidth || img.height !== frame.displayHeight) { img.width = frame.displayWidth; img.height = frame.displayHeight; }
+      vctx.drawImage(frame, 0, 0);
+      frame.close();
+      shown++;
+    },
+    error: function (e) {
+      console.log('decoder error', e);
+      decodeErrors++;   // set up again and wait for the next keyframe, slower after repeated errors
+      setTimeout(function () { onVideoConfig(videoCfg); }, Math.min(5000, 100 * decodeErrors));
+    }
+  });
+  var c = { codec: cfg.codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' };
+  if (cfg.desc) c.description = Uint8Array.from(atob(cfg.desc), function (ch) { return ch.charCodeAt(0); });
+  waitKey = true;
+  // Hardware decoding if the device has it, otherwise let the browser decide
+  VideoDecoder.isConfigSupported(c).then(function (r) {
+    if (!r.supported) c.hardwareAcceleration = 'no-preference';
+    videoHw = r.supported ? 'hw' : 'auto';
+    decoder.configure(c);
+  }).catch(function () { c.hardwareAcceleration = 'no-preference'; decoder.configure(c); });
+}
+function onVideoFrame(buf) {
+  if (!decoder || decoder.state !== 'configured') return;
+  var u = new Uint8Array(buf), key = u[0] === 1;
+  if (waitKey && !key) return;
+  waitKey = false;
+  vts += 33333;
+  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: vts, data: u.subarray(1) }));
 }
 
 // Position in the frame (0..1), minus the object-fit:contain bars
 function framePos(ev) {
   var r = img.getBoundingClientRect();
-  var W = img.naturalWidth || r.width, H = img.naturalHeight || r.height;
+  var W = img.naturalWidth || img.width || r.width, H = img.naturalHeight || img.height || r.height;
   var s = Math.min(r.width / W, r.height / H);
   var ox = (r.width - W * s) / 2, oy = (r.height - H * s) / 2;
   var x = (ev.clientX - r.left - ox) / (W * s), y = (ev.clientY - r.top - oy) / (H * s);
