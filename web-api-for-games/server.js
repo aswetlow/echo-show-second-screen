@@ -478,13 +478,15 @@ function startCapture() {
 // skip single frames).
 let videoCfg = null;
 let gop = [];
-function wsSendBin(socket, key, data) {
-  const len = data.length + 1;
+// Binary message: 1 byte keyframe flag + 8 bytes server time (ms, float64) + frame
+function wsSendBin(socket, key, data, at) {
+  const len = data.length + 9;
   let h;
   if (len < 126) h = Buffer.from([0x82, len]);
   else if (len < 65536) h = Buffer.from([0x82, 126, len >> 8, len & 255]);
   else { h = Buffer.alloc(10); h[0] = 0x82; h[1] = 127; h.writeUInt32BE(0, 2); h.writeUInt32BE(len, 6); }
-  try { socket.write(Buffer.concat([h, Buffer.from([key ? 1 : 0]), data])); } catch (e) { /* closed */ }
+  const meta = Buffer.alloc(9); meta[0] = key ? 1 : 0; meta.writeDoubleBE(at || Date.now(), 1);
+  try { socket.write(Buffer.concat([h, meta, data])); } catch (e) { /* closed */ }
 }
 function onVideoConfig(cfg) {
   videoCfg = cfg;
@@ -493,16 +495,18 @@ function onVideoConfig(cfg) {
 }
 function onVideoFrame(key, data) {
   frameCount++;
+  const at = Date.now();
   if (key) gop = [];
-  gop.push([key, data]);
+  gop.push([key, data, at]);
   if (gop.length > 300) gop = [];
   statFrames++; statBytes += data.length;
   for (const s of wsSockets) {
     if (!s._videoReady) continue;
-    if (s.writableLength > 2e6) { s._needKey = true; continue; }   // too slow: drop until next keyframe
+    // Too slow (more than ~0.25 s of video waiting in the socket): drop until the next keyframe
+    if (s.writableLength > 200e3) { s._needKey = true; continue; }
     if (s._needKey && !key) continue;
     s._needKey = false;
-    wsSendBin(s, key, data);
+    wsSendBin(s, key, data, at);
   }
 }
 function startVideoFor(socket) {
@@ -510,7 +514,7 @@ function startVideoFor(socket) {
   socket._videoReady = true;
   if (!videoCfg) return;   // config is sent to everyone when ffmpeg starts
   wsSend(socket, { t: 'cfg', ...videoCfg });
-  for (const [k, d] of gop) wsSendBin(socket, k, d);
+  for (const [k, d, t] of gop) wsSendBin(socket, k, d, t);
 }
 
 let lastSent = 0;
@@ -971,7 +975,7 @@ function wsSend(socket, obj) {
   try { socket.write(Buffer.concat([h, p])); } catch (e) { /* closed */ }
 }
 function onPing(socket, ev) {
-  wsSend(socket, { t: 'pong', c: ev.c, ...lastRates });
+  wsSend(socket, { t: 'pong', c: ev.c, st: Date.now(), ...lastRates });
   if (typeof ev.rtt === 'number') rttLog.push({ rtt: ev.rtt, via: socket._via });
 }
 setInterval(() => {

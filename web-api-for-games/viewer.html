@@ -298,16 +298,19 @@ function onWsMessage(ev) {
   if (m.t === 'cfg') { onVideoConfig(m); return; }
   if (m.t !== 'pong') return;
   lastRtt = Math.round(performance.now() - m.c);
+  // Clock offset to the server, from the ping with the shortest round trip (most precise)
+  if (m.st && (bestRtt === null || lastRtt <= bestRtt)) { bestRtt = lastRtt; clockOffset = m.st + lastRtt / 2 - Date.now(); }
   rtts.push(lastRtt); if (rtts.length > 30) rtts.shift();
   var sorted = rtts.slice().sort(function (a, b) { return a - b; });
   statsEl.textContent = 'via   ' + location.hostname + '\n' + browserInfo + '\n' +
     'ping  ' + lastRtt + ' ms (median ' + sorted[sorted.length >> 1] + ')\n' +
     'sent  ' + m.fps + ' fps, ' + m.mbit + ' Mbit/s, ' + m.kb + ' kB/frame' +
+    (videoMode && ages.length ? '\nage   ' + ages.slice().sort(function (a, b) { return a - b; })[ages.length >> 1] + ' ms from encoder to screen (median), dropped ' + dropped : '') +
     (videoMode ? '\nshown ' + shownFps + ' fps, ' + (videoCfg ? videoCfg.codec + ' ' + videoHw : '-') + ', errors ' + decodeErrors + ', queue ' + (decoder ? decoder.decodeQueueSize : '-') : '');
 }
 
 // ---------- Video decoding (WebCodecs) ----------
-var videoHw = '?', decodeErrors = 0;
+var videoHw = '?', decodeErrors = 0, bestRtt = null, clockOffset = null, ages = [], dropped = 0;
 var decoder = null, videoCfg = null, waitKey = true, vts = 0, shown = 0, shownFps = 0;
 var vctx = videoMode ? img.getContext('2d') : null;
 setInterval(function () { shownFps = shown; shown = 0; }, 1000);
@@ -319,6 +322,8 @@ function onVideoConfig(cfg) {
     output: function (frame) {
       if (img.width !== frame.displayWidth || img.height !== frame.displayHeight) { img.width = frame.displayWidth; img.height = frame.displayHeight; }
       vctx.drawImage(frame, 0, 0);
+      // Age of this frame: time since the server got it from the encoder (network + decoding + drawing)
+      if (clockOffset !== null) { ages.push(Math.round(Date.now() + clockOffset - frame.timestamp / 1000)); if (ages.length > 60) ages.shift(); }
       frame.close();
       shown++;
     },
@@ -341,10 +346,12 @@ function onVideoConfig(cfg) {
 function onVideoFrame(buf) {
   if (!decoder || decoder.state !== 'configured') return;
   var u = new Uint8Array(buf), key = u[0] === 1;
-  if (waitKey && !key) return;
+  var at = new DataView(buf, 1, 8).getFloat64(0);
+  // Decoder falls behind: skip to the next keyframe instead of piling up delay
+  if (!key && decoder.decodeQueueSize > 2) { waitKey = true; }
+  if (waitKey && !key) { dropped++; return; }
   waitKey = false;
-  vts += 33333;
-  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: vts, data: u.subarray(1) }));
+  decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Math.round(at * 1000), data: u.subarray(9) }));
 }
 
 // Position in the frame (0..1), minus the object-fit:contain bars
