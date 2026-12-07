@@ -152,7 +152,28 @@ You don't have to turn it on by hand: `start.cmd` checks the driver at start and
 
 All of these resolutions are already in [`driver/vdd_settings.xml`](driver/vdd_settings.xml). Set the virtual monitor to your Echo's resolution, and the server detects it automatically.
 
-Windows only for now. macOS would need a different virtual display and capture path.
+Windows only for now. For a Mac, see [macOS (untested)](#macos-untested).
+
+## macOS (untested)
+
+I don't have a Mac, so none of this is tested. It's how I would try it. **If you have a MacBook and an Echo Show and want to test it, please open an issue.**
+
+### 1. Create a virtual display
+
+macOS needs no driver for this. [BetterDisplay](https://github.com/waydabber/BetterDisplay) can create a virtual screen, and as far as I can tell that works in the free version (some advanced virtual screen options are Pro).
+
+1. Install it: `brew install --cask betterdisplay`, or download it from the [releases page](https://github.com/waydabber/BetterDisplay/releases). BetterDisplay 5 needs macOS 26.3 or newer; for older macOS versions the releases page lists matching older versions.
+2. Click the BetterDisplay icon in the menu bar → **Displays and Virtual Screens** → **Create New Virtual Screen**.
+3. Pick the aspect ratio of your Echo: **16:10** for the 1280 × 800 models, 16:9 for the Echo Show 15 / 21 (see [Supported devices](#supported-devices)). Click **Create Virtual Screen** and tick **Connect this virtual screen**.
+4. Open the virtual screen in the BetterDisplay menu and set the resolution to your Echo's, e.g. 1280 × 800.
+5. In **System Settings → Displays**, make sure it's an extended display, not a mirror, and drag it to where it should sit.
+
+### 2. What else would need to change
+
+- **Screen capture:** ffmpeg on macOS has no `ddagrab`. It uses `avfoundation` instead. `ffmpeg -f avfoundation -list_devices true -i ""` lists the screens as `Capture screen 0`, `Capture screen 1`, …, and `-f avfoundation -capture_cursor 1 -framerate 20 -i "1:none"` would capture the second one. `server.js` would need this as an extra `--source`. The terminal running Node needs the *Screen Recording* permission (System Settings → Privacy & Security).
+- **Touch and keyboard:** these go through a PowerShell helper that calls Windows APIs. On a Mac that would be a small Swift helper with `CGEvent` (or a tool like [cliclick](https://github.com/BlueM/cliclick)), plus the *Accessibility* permission. Until then the server switches touch off on its own and only shows the picture.
+- **Monitor detection, `vdd.cmd` and `start.cmd`:** Windows only. The server already skips the driver check on other systems. Instead of auto-detection you would pass the screen index by hand, and start with `node server.js` instead of `start.cmd`.
+- **Unchanged:** Node, cloudflared, the ASK CLI, the skill, the web page on the Echo, LAN mode and the H.264 option are not tied to Windows. For H.264 on the Mac's GPU, ffmpeg has `h264_videotoolbox`.
 
 ## Optional: fixed tunnel on your own domain
 
